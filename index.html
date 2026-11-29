@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Neon Arena FPS</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: #05070a; color: white; font-family: system-ui, sans-serif; }
+    canvas { display: block; width: 100%; height: 100%; }
+    #hud { position: fixed; inset: 0; pointer-events: none; text-shadow: 2px 2px 3px #000; }
+    #stats { position: absolute; left: 24px; bottom: 20px; font-size: 22px; }
+    #wave { position: absolute; top: 18px; left: 50%; transform: translateX(-50%); font-size: 24px; }
+    #crosshair { position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; transform: translate(-50%, -50%); }
+    #crosshair::before, #crosshair::after { content:""; position:absolute; background:#fff; box-shadow:0 0 3px #000; }
+    #crosshair::before { width:18px; height:2px; left:0; top:8px; }
+    #crosshair::after { width:2px; height:18px; left:8px; top:0; }
+    #damage { position:absolute; inset:0; opacity:0; background:radial-gradient(circle, transparent 45%, rgba(180,0,0,.8) 100%); transition:opacity .08s; }
+    #panel { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(3,6,10,.82); }
+    #panel.hidden { display:none; }
+    .card { width:min(500px, calc(100% - 40px)); text-align:center; background:rgba(12,18,28,.95); border:1px solid #3fa9ff; border-radius:16px; padding:36px; box-shadow:0 0 35px #0a79a888; }
+    h1 { margin:0 0 10px; letter-spacing:4px; }
+    button { pointer-events:auto; border:0; border-radius:8px; background:#48aef5; color:#06101a; font-weight:800; padding:14px 28px; font-size:18px; cursor:pointer; }
+    button:hover { background:#77c5ff; }
+    .small { color:#aab8c8; }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="hud">
+    <div id="damage"></div>
+    <div id="crosshair"></div>
+    <div id="wave">WAVE 1</div>
+    <div id="stats">HEALTH 100<br><span id="ammo">AMMO 12 / 48</span><br>SCORE 0</div>
+  </div>
+  <div id="panel">
+    <div class="card">
+      <h1>NEON ARENA</h1>
+      <p id="message">Survive the enemy waves</p>
+      <p class="small">WASD move • Mouse aim • Click shoot • R reload • Shift sprint • Esc pause</p>
+      <button id="start">ENTER ARENA</button>
+    </div>
+  </div>
+<script>
+(() => {
+const canvas = document.getElementById('game'), ctx = canvas.getContext('2d');
+const panel = document.getElementById('panel'), startBtn = document.getElementById('start');
+const statsEl = document.getElementById('stats'), waveEl = document.getElementById('wave'), ammoEl = document.getElementById('ammo'), damageEl = document.getElementById('damage');
+const mapSize = 16;
+const map = [
+'1111111111111111','1000000000000001','1000001111000001','1000001001000001','1000001001000001','1011101001011101','1010000000010001','1010011111010001','1000010000010001','1000010111010001','1000000100010001','1011100100011101','1000100000000001','1000101111000001','1000000000000001','1111111111111111'
+].map(r => r.split('').map(Number));
+let player, enemies, bullets, particles, running=false, paused=false, wave=1, score=0, last=0, spawnTimer=0, keys={};
+
+function resize(){ canvas.width=innerWidth*devicePixelRatio; canvas.height=innerHeight*devicePixelRatio; ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0); }
+addEventListener('resize', resize); resize();
+
+function reset(){
+  player={x:1.7,y:1.7,a:0,hp:100,ammo:12,reserve:48,reload:0,fire:0};
+  enemies=[]; bullets=[]; particles=[]; wave=1; score=0; spawnTimer=1;
+  spawnWave(); updateHud();
+}
+function spawnWave(){
+  enemies=[];
+  const count=3+wave*2;
+  for(let i=0;i<count;i++){
+    let x,y;
+    do { x=1+Math.random()*14; y=1+Math.random()*14; } while(map[Math.floor(y)][Math.floor(x)] || Math.hypot(x-player.x,y-player.y)<5);
+    enemies.push({x,y,hp:45+wave*8,speed:.45+wave*.025,hit:0,attack:0,phase:Math.random()*6.28});
+  }
+}
+function solid(x,y){ return x<0||y<0||x>=mapSize||y>=mapSize||map[Math.floor(y)][Math.floor(x)]!==0; }
+function start(){ panel.classList.add('hidden'); if(!running) reset(); running=true; paused=false; canvas.requestPointerLock?.(); }
+startBtn.onclick=start;
+canvas.addEventListener('click',()=>{ if(running&&!paused) canvas.requestPointerLock?.(); });
+
+addEventListener('mousemove',e=>{ if(document.pointerLockElement===canvas&&running&&!paused) player.a+=e.movementX*.0022; });
+addEventListener('keydown',e=>{ keys[e.key.toLowerCase()]=true; if(e.key.toLowerCase()==='r') reload(); if(e.key==='Escape'&&running) togglePause(); });
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+canvas.addEventListener('mousedown',e=>{ if(e.button===0&&running&&!paused) shoot(); });
+
+function togglePause(){ paused=!paused; if(paused){ document.exitPointerLock?.(); document.getElementById('message').textContent='Game paused'; startBtn.textContent='RESUME'; panel.classList.remove('hidden'); } else start(); }
+function reload(){ if(player.reload<=0&&player.ammo<12&&player.reserve>0){ player.reload=1.15; } }
+function shoot(){
+  if(player.fire>0||player.reload>0||!running) return;
+  if(player.ammo<=0){ reload(); return; }
+  player.ammo--; player.fire=.12;
+  bullets.push({x:player.x,y:player.y,a:player.a,vx:Math.cos(player.a)*12,vy:Math.sin(player.a)*12,life:.8});
+  let closest=null, closestDist=Infinity;
+  for(const en of enemies){
+    const dx=en.x-player.x, dy=en.y-player.y, dist=Math.hypot(dx,dy);
+    let angle=Math.atan2(dy,dx)-player.a; while(angle>Math.PI)angle-=Math.PI*2; while(angle< -Math.PI)angle+=Math.PI*2;
+    if(Math.abs(angle)<.025+(.12/dist)&&dist<closestDist){ closest=en; closestDist=dist; }
+  }
+  if(closest){ closest.hp-=34; closest.hit=.12; particles.push({x:closest.x,y:closest.y,z:.7,life:.3,color:'#ff5577'}); }
+}
+
+function update(dt){
+  if(!running||paused) return;
+  player.fire=Math.max(0,player.fire-dt);
+  if(player.reload>0){ player.reload-=dt; if(player.reload<=0){ const n=Math.min(12-player.ammo,player.reserve); player.ammo+=n; player.reserve-=n; } }
+  const speed=(keys.shift?3.6:2.4)*dt;
+  let mx=(keys.d?1:0)-(keys.a?1:0), my=(keys.w?1:0)-(keys.s?1:0);
+  if(mx||my){ const len=Math.hypot(mx,my); mx/=len; my/=len; const side=player.a+Math.PI/2; const dx=Math.cos(player.a)*my+Math.cos(side)*mx, dy=Math.sin(player.a)*my+Math.sin(side)*mx;
+    if(!solid(player.x+dx*speed,player.y))player.x+=dx*speed; if(!solid(player.x,player.y+dy*speed))player.y+=dy*speed;
+  }
+  for(let i=bullets.length-1;i>=0;i--){ const b=bullets[i]; b.x+=b.vx*dt; b.y+=b.vy*dt; b.life-=dt; if(solid(b.x,b.y)||b.life<=0) bullets.splice(i,1); }
+  for(let i=enemies.length-1;i>=0;i--){
+    const en=enemies[i]; en.hit=Math.max(0,en.hit-dt); en.attack=Math.max(0,en.attack-dt); en.phase+=dt*3;
+    const dx=player.x-en.x,dy=player.y-en.y,d=Math.hypot(dx,dy);
+    if(d>.75){ const sp=en.speed*dt,nx=dx/d,ny=dy/d; if(!solid(en.x+nx*sp,en.y))en.x+=nx*sp; if(!solid(en.x,en.y+ny*sp))en.y+=ny*sp; }
+    else if(en.attack<=0){ en.attack=.65; player.hp-=8+wave*1.5; damageEl.style.opacity=.8; setTimeout(()=>damageEl.style.opacity=0,100); }
+    if(en.hp<=0){ score+=100+wave*10; enemies.splice(i,1); for(let j=0;j<12;j++)particles.push({x:en.x,y:en.y,z:.5,life:.5,color:'#55ddff',vx:(Math.random-.5)*2,vy:(Math.random-.5)*2}); }
+  }
+  if(player.hp<=0){ running=false; document.exitPointerLock?.(); document.getElementById('message').textContent=`Defeated on wave ${wave} — Score ${score}`; startBtn.textContent='PLAY AGAIN'; panel.classList.remove('hidden'); }
+  if(enemies.length===0){ wave++; spawnWave(); }
+  updateHud();
+}
+
+function castRay(angle){ let d=0; while(d<20){ d+=.025; const x=player.x+Math.cos(angle)*d,y=player.y+Math.sin(angle)*d; if(solid(x,y))break; } return d; }
+function updateHud(){ statsEl.innerHTML=`HEALTH ${Math.max(0,Math.ceil(player.hp))}<br><span id="ammo">AMMO ${player.ammo} / ${player.reserve}</span><br>SCORE ${score}`; waveEl.textContent=`WAVE ${wave}`; }
+
+function render(){
+  const w=canvas.width/devicePixelRatio,h=canvas.height/devicePixelRatio;
+  const horizon=h*.48; ctx.fillStyle='#101827'; ctx.fillRect(0,0,w,horizon); ctx.fillStyle='#080b10'; ctx.fillRect(0,horizon,w,h-horizon);
+  const fov=Math.PI/3;
+  for(let x=0;x<w;x+=2){ const rayAngle=player.a-fov/2+(x/w)*fov; const dist=castRay(rayAngle); const corrected=dist*Math.cos(rayAngle-player.a); const wallH=Math.min(h,h/corrected*.9); const shade=Math.max(25,180-dist*8); ctx.fillStyle=`rgb(${shade*.25},${shade*.55},${shade})`; ctx.fillRect(x,horizon-wallH/2,3,wallH); }
+  const sprites=[];
+  for(const en of enemies)sprites.push({kind:'enemy',...en,dist:Math.hypot(en.x-player.x,en.y-player.y)});
+  sprites.sort((a,b)=>b.dist-a.dist);
+  for(const s of sprites){
+    let dx=s.x-player.x,dy=s.y-player.y,dist=Math.hypot(dx,dy); let rel=Math.atan2(dy,dx)-player.a; while(rel>Math.PI)rel-=Math.PI*2; while(rel< -Math.PI)rel+=Math.PI*2;
+    if(Math.abs(rel)<fov*.75){ const sx=w/2+(rel/fov)*w, size=Math.min(w,h)/dist*.65, bob=Math.sin(s.phase)*size*.03;
+      ctx.fillStyle=s.hit?'#fff':'#e33b5a'; ctx.beginPath(); ctx.ellipse(sx,horizon+bob,size*.28,size*.42,0,0,Math.PI*2); ctx.fill(); ctx.fillStyle='#190a10'; ctx.fillRect(sx-size*.18,horizon-size*.15+bob,size*.36,size*.08);
+    }
+  }
+  ctx.fillStyle='#c8d0da'; ctx.beginPath(); ctx.moveTo(w*.57,h); ctx.lineTo(w*.45,h); ctx.lineTo(w*.47,h*.78); ctx.lineTo(w*.55,h*.78); ctx.closePath(); ctx.fill(); ctx.fillStyle='#1a2027'; ctx.fillRect(w*.49,h*.72,w*.025,h*.18);
+  if(player.reload>0){ ctx.fillStyle='rgba(0,0,0,.7)';ctx.fillRect(w/2-70,h*.75,140,12);ctx.fillStyle='#55baff';ctx.fillRect(w/2-70,h*.75,140*(1-player.reload/1.15),12); }
+}
+function loop(t){ const dt=Math.min(.033,(t-last)/1000||0); last=t; update(dt); render(); requestAnimationFrame(loop); }
+reset(); running=false; requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
